@@ -1,0 +1,34 @@
+name: Build qWDTT server image
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: server-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build server image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qwdtt-server"
+          docker build --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" --tag "$image:$GITHUB_SHA" --tag "$image:latest" .
+          docker run --rm "$image:$GITHUB_SHA" wdtt-server -help
+      - name: Publish to GitHub Container Registry
+        if: github.ref == 'refs/heads/master'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qwdtt-server"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image:$GITHUB_SHA"
+          docker push "$image:latest"

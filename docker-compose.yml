@@ -1,6 +1,7 @@
 services:
   wdtt-server:
-    build: .
+    image: ghcr.io/kexoyozaja51/qwdtt-server:latest
+    pull_policy: always
     container_name: wdtt-server
     restart: unless-stopped
     network_mode: "service:sing-box"

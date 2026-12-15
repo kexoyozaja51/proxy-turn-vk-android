@@ -2,13 +2,13 @@ FROM golang:1.26-alpine AS builder
 
 WORKDIR /app
 
-COPY go.mod ./
+COPY go.mod go.sum ./
 
-RUN go mod download && go mod tidy
+RUN go mod download
 
-COPY . .
+COPY server/ ./server/
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /wdtt-server .
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /wdtt-server ./server
 
 FROM alpine:latest
 
@@ -33,4 +33,4 @@ ENV ADMIN_TG_ID=""
 ENV BOT_TOKEN=""
 
 # Запуск сервера
-CMD wdtt-server -config-dir ${CONFIG_DIR} -password ${MAIN_PASSWORD} -listen ${LISTEN_ADDR} -listen-raw ${LISTEN_RAW_ADDR} -admin ${ADMIN_TG_ID} -bot-token ${BOT_TOKEN}
+CMD exec wdtt-server -config-dir "${CONFIG_DIR}" -password "${MAIN_PASSWORD}" -listen "${LISTEN_ADDR}" -listen-raw "${LISTEN_RAW_ADDR}" -admin "${ADMIN_TG_ID}" -bot-token "${BOT_TOKEN}"
