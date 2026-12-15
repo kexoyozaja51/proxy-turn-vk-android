@@ -1,90 +1,46 @@
 services:
   sing-box:
     image: ghcr.io/sagernet/sing-box:latest
-    container_name: sing-box
     restart: unless-stopped
-    network_mode: host
-
-    cap_add:
-      - NET_ADMIN
-
-    devices:
-      - /dev/net/tun
-
-    configs:
-      - source: sing_box
+    ports:
+      - "56000:56000/udp"
+      - "56003:56003/udp"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    volumes:
+      - type: bind
+        source: ./sb-conf.json
         target: /etc/sing-box/config.json
-
+        read_only: true
+        bind:
+          create_host_path: false
     command: ["run", "-c", "/etc/sing-box/config.json"]
-
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
 
   wdtt-server:
     image: ghcr.io/kexoyozaja51/qwdtt-server:latest
-    container_name: wdtt-server
     pull_policy: always
     restart: unless-stopped
-    network_mode: host
-
-    depends_on:
-      - sing-box
-
-    cap_add:
-      - NET_ADMIN
-      - NET_RAW
-
-    devices:
-      - /dev/net/tun
-
+    network_mode: "service:sing-box"
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices: [/dev/net/tun]
     volumes:
       - ./data:/data
-
     environment:
-      MAIN_PASSWORD: ${MAIN_PASSWORD:?MAIN_PASSWORD is required}
+      MAIN_PASSWORD: ${MAIN_PASSWORD:?Set MAIN_PASSWORD in .env}
       ADMIN_TG_ID: ${ADMIN_TG_ID:-}
       BOT_TOKEN: ${BOT_TOKEN:-}
-
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-configs:
-  sing_box:
-    content: |
-      {
-        "inbounds": [
-          {
-            "type": "tun",
-            "tag": "tun-in",
-            "interface_name": "wdtt-sb-tun",
-            "address": ["172.26.10.1/30"],
-            "mtu": 1400,
-            "auto_route": true,
-            "auto_redirect": false,
-            "include_interface": [
-              "wdtt0",
-              "wdttraw0"
-            ],
-            "stack": "gvisor",
-            "endpoint_independent_nat": true
-          }
-        ],
-        "outbounds": [
-          {
-            "type": "socks",
-            "tag": "proxy",
-            "version": "5",
-            "server": "127.0.0.1",
-            "server_port": 28843
-          }
-        ],
-        "route": {
-          "final": "proxy"
-        }
-      }
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        for iface in wdtt0 wdttraw0; do
+          iptables -t mangle -C FORWARD -i "$$iface" -o eth0 -j DROP 2>/dev/null ||
+            iptables -t mangle -I FORWARD 1 -i "$$iface" -o eth0 -j DROP
+        done
+        exec wdtt-server -config-dir /data -listen 0.0.0.0:56000 \
+          -listen-raw 0.0.0.0:56003 -password "$$MAIN_PASSWORD" \
+          -admin "$$ADMIN_TG_ID" -bot-token "$$BOT_TOKEN"

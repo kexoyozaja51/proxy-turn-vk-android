@@ -1,0 +1,34 @@
+{
+  "dns": {
+    "servers": [
+      { "type": "hosts", "tag": "hosts", "path": ["/etc/hosts"] }
+    ]
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "wdtt-sb-tun",
+      "address": ["172.26.10.1/30"],
+      "mtu": 1400,
+      "auto_route": true,
+      "auto_redirect": true,
+      "include_interface": ["wdtt0", "wdttraw0"],
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "socks",
+      "tag": "proxy",
+      "server": "host.docker.internal",
+      "server_port": 28843,
+      "version": "5",
+      "domain_resolver": "hosts"
+    }
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "final": "proxy"
+  }
+}
