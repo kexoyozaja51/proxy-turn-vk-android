@@ -1,8 +1,28 @@
 {
+  "log": {
+    "level": "debug"
+  },
   "dns": {
     "servers": [
-      { "type": "hosts", "tag": "hosts", "path": ["/etc/hosts"] }
-    ]
+      {
+        "type": "hosts",
+        "tag": "hosts",
+        "path": ["/etc/hosts"]
+      },
+      {
+        "type": "https",
+        "tag": "cloudflare",
+        "server": "1.1.1.1",
+        "server_port": 443,
+        "path": "/dns-query",
+        "tls": {
+          "enabled": true,
+          "server_name": "cloudflare-dns.com"
+        },
+        "detour": "proxy"
+      }
+    ],
+    "final": "cloudflare"
   },
   "inbounds": [
     {
@@ -13,7 +33,11 @@
       "mtu": 1400,
       "auto_route": true,
       "auto_redirect": true,
-      "include_interface": ["wdtt0", "wdttraw0"],
+      "strict_route": false,
+      "include_interface": [
+        "wdtt0",
+        "wdttraw0"
+      ],
       "stack": "system"
     }
   ],
@@ -28,6 +52,12 @@
     }
   ],
   "route": {
+    "rules": [
+      {
+        "port": 53,
+        "action": "hijack-dns"
+      }
+    ],
     "auto_detect_interface": true,
     "final": "proxy"
   }
