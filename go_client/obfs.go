@@ -9,11 +9,6 @@
 // The RTP header fields (SSRC + SeqNum + Timestamp) form the 12-byte AEAD
 // nonce, so no separate nonce prefix is needed. The 12-byte header is the
 // AEAD's associated data.
-//
-// Unwrap still recognizes a 24-byte (base + RFC 8285 one-byte-header
-// extension) variant on receive by checking the X bit — that longer format
-// existed briefly and some deployed servers may still send it — but this
-// client always WRITES the plain 12-byte form.
 
 package main
 
@@ -54,18 +49,22 @@ type ObfsConfig struct {
 	SSRC        uint32 // Synchronization Source — random per session
 	PayloadType uint8  // RTP payload type (111 = OPUS dynamic)
 	PaddingMax  int    // Max random padding bytes appended
+	Unified     bool
 }
 
 // NewObfsConfig creates a config with random SSRC and sane defaults.
 // mode: "audio" (OPUS-like, PT 111) or "video" (H264-like, PT 96).
-func NewObfsConfig(mode string) *ObfsConfig {
+func NewObfsConfig(mode string) (*ObfsConfig, error) {
 	var buf [4]byte
-	rand.Read(buf[:])
+	if _, err := rand.Read(buf[:]); err != nil {
+		return nil, err
+	}
 
-	pt := uint8(111)
+	pt := uint8(obfsAudioPT)
 	pad := 24
-	if normalizeObfsMode(mode) == "video" {
-		pt = 96
+	normalized := normalizeObfsMode(mode)
+	if normalized == "video" {
+		pt = obfsVideoPT
 		pad = 60
 	}
 
@@ -73,68 +72,22 @@ func NewObfsConfig(mode string) *ObfsConfig {
 		SSRC:        binary.BigEndian.Uint32(buf[:]),
 		PayloadType: pt,
 		PaddingMax:  pad,
-	}
+		Unified:     normalized == "unified",
+	}, nil
 }
 
 func normalizeObfsMode(mode string) string {
-	if strings.EqualFold(strings.TrimSpace(mode), "video") {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "video":
 		return "video"
+	case "unified":
+		return "unified"
 	}
 	return "audio"
 }
 
-// ─── Per-direction state (sequence + timestamp counters) ───
-
-// ObfsState tracks monotonically increasing RTP sequence number and timestamp using a 48-bit packet counter.
-type ObfsState struct {
-	mu      sync.Mutex
-	initSeq uint16
-	initTs  uint32
-	count   uint64
-}
-
-// NewObfsState creates a state with random initial seq/ts and count=0.
-func NewObfsState() *ObfsState {
-	var buf [6]byte
-	rand.Read(buf[:])
-	return &ObfsState{
-		initSeq: binary.BigEndian.Uint16(buf[0:2]),
-		initTs:  binary.BigEndian.Uint32(buf[2:6]),
-		count:   0,
-	}
-}
-
-// ─── Nonce derivation ───
-
-// obfsBuildNonce deterministically builds a 12-byte AEAD nonce from RTP fields.
-//
-//	[SSRC 4B][SeqNum 2B][0x00 0x00][Timestamp 4B]
-func obfsBuildNonce(ssrc uint32, seq uint16, ts uint32) []byte {
-	n := make([]byte, 12)
-	binary.BigEndian.PutUint32(n[0:4], ssrc)
-	binary.BigEndian.PutUint16(n[4:6], seq)
-	// n[6], n[7] = 0x00 — zero padding for unique nonce space
-	binary.BigEndian.PutUint32(n[8:12], ts)
-	return n
-}
-
-// rtpHeaderLenFull is the base 12-byte RTP header plus a one-byte-header RTP
-// extension (RFC 8285) carrying abs-send-time (3 bytes) and
-// transport-wide-cc (2 bytes), padded to a 4-byte boundary — the same shape
-// real WebRTC clients (and VK calls) send on essentially every packet.
-// rtpHeaderLenLegacy is the bare 12-byte header (no extension), for
-// compatibility with servers running before this extension was added.
-const (
-	rtpHeaderLenFull   = 24
-	rtpHeaderLenLegacy = 12
-)
-
 // ─── Wrap (encrypt + add RTP header) ───
 
-// obfsWrapPacket wraps a plaintext payload into an RTP-like packet with authenticated encryption.
-// The output looks like:
-//
-//	[V=2,P=1,X=0,CC=0 | PT | SeqNum | Timestamp | SSRC | encrypted_payload | padding | padLen]
 func obfsWrapPacket(key, payload []byte, cfg *ObfsConfig, state *ObfsState) ([]byte, error) {
 	if len(key) != wrapKeyLen {
 		return nil, fmt.Errorf("obfs: key must be %d bytes (got %d)", wrapKeyLen, len(key))
@@ -143,39 +96,24 @@ func obfsWrapPacket(key, payload []byte, cfg *ObfsConfig, state *ObfsState) ([]b
 		return nil, errors.New("obfs: empty payload")
 	}
 
-	state.mu.Lock()
-	c := state.count
-	state.count++
-	state.mu.Unlock()
-
-	seq := state.initSeq + uint16(c)
-	ts := state.initTs + uint32(c)*960 + uint32(c>>16)
-
-	// Build nonce from RTP fields
-	nonce := obfsBuildNonce(cfg.SSRC, seq, ts)
-
-	// Determine padding
-	padRand := 0
-	if cfg.PaddingMax > 0 {
-		var rndBuf [1]byte
-		rand.Read(rndBuf[:])
-		padRand = int(rndBuf[0]) % cfg.PaddingMax
+	f, err := state.next(cfg, len(payload))
+	if err != nil {
+		return nil, err
 	}
-	padTotal := padRand + 1 // +1 for the length byte itself
+	nonce := obfsBuildNonce(f.ssrc, f.seq, f.ts)
+
+	padTotal, err := obfsShape(cfg, &f, len(payload))
+	if err != nil {
+		return nil, fmt.Errorf("obfs: padding random: %w", err)
+	}
 
 	headerLen := rtpHeaderLenLegacy
-
-	// Allocate output: header + payload + AEAD tag + padTotal
+	if f.ext {
+		headerLen = rtpHeaderLenFull
+	}
 	outLen := headerLen + len(payload) + chacha20poly1305.Overhead + padTotal
 	out := make([]byte, outLen)
-
-	// RTP Header (12 bytes, no extension).
-	// Byte 0 bit layout: V(2) P(1) X(1) CC(4) — masks 0xC0/0x20/0x10/0x0F.
-	out[0] = 0x80 | 0x20 // V=2, P=1 (padding present), X=0 (no extension)
-	out[1] = cfg.PayloadType & 0x7F
-	binary.BigEndian.PutUint16(out[2:4], seq)
-	binary.BigEndian.PutUint32(out[4:8], ts)
-	binary.BigEndian.PutUint32(out[8:12], cfg.SSRC)
+	putRTPHeader(out, f, padTotal > 0)
 
 	aead, err := getAEAD(key)
 	if err != nil {
@@ -183,14 +121,16 @@ func obfsWrapPacket(key, payload []byte, cfg *ObfsConfig, state *ObfsState) ([]b
 	}
 	sealed := aead.Seal(out[headerLen:headerLen], nonce, payload, out[:headerLen])
 
-	// Random padding bytes
 	padStart := headerLen + len(sealed)
-	if padRand > 0 {
-		rand.Read(out[padStart : padStart+padRand])
+	if padTotal > 1 {
+		if _, err := rand.Read(out[padStart : padStart+padTotal-1]); err != nil {
+			return nil, fmt.Errorf("obfs: padding bytes: %w", err)
+		}
 	}
 
-	// Last byte = total padding count (RFC 3550 §5.1)
-	out[outLen-1] = byte(padTotal)
+	if padTotal > 0 {
+		out[outLen-1] = byte(padTotal)
+	}
 
 	return out, nil
 }
@@ -203,34 +143,26 @@ func obfsUnwrapPacket(key, wire, dst []byte) (int, error) {
 	if len(key) != wrapKeyLen {
 		return 0, fmt.Errorf("obfs: key must be %d bytes (got %d)", wrapKeyLen, len(key))
 	}
-	if len(wire) < rtpHeaderLenLegacy+1 { // minimum: bare 12-byte header + at least 1 byte
+	if len(wire) < rtpHeaderLenLegacy+1 {
 		return 0, errors.New("obfs: packet too short")
 	}
 
-	// Validate RTP version
 	if (wire[0] >> 6) != 2 {
 		return 0, errors.New("obfs: not RTP v2")
 	}
 
-	// Header length is determined by the X bit (extension present) of the
-	// INCOMING packet, not by our own LegacyHeader config — this lets a
-	// single client transparently talk to both old (12-byte, no extension)
-	// and new (24-byte, with extension) servers without needing to know in
-	// advance which one it's receiving from.
-	headerLen := rtpHeaderLenLegacy
-	if wire[0]&0x10 != 0 { // X bit
-		headerLen = rtpHeaderLenFull
+	headerLen, err := rtpHeaderLength(wire)
+	if err != nil {
+		return 0, err
 	}
 	if len(wire) < headerLen+1 {
 		return 0, errors.New("obfs: packet too short for declared extension")
 	}
 
-	// Extract RTP fields for nonce
 	seq := binary.BigEndian.Uint16(wire[2:4])
 	ts := binary.BigEndian.Uint32(wire[4:8])
 	ssrc := binary.BigEndian.Uint32(wire[8:12])
 
-	// Handle padding (P bit)
 	payloadEnd := len(wire)
 	if wire[0]&0x20 != 0 {
 		padLen := int(wire[len(wire)-1])
@@ -248,7 +180,6 @@ func obfsUnwrapPacket(key, wire, dst []byte) (int, error) {
 		return 0, errors.New("obfs: dst buffer too small")
 	}
 
-	// Build nonce and decrypt
 	nonce := obfsBuildNonce(ssrc, seq, ts)
 	aead, err := getAEAD(key)
 	if err != nil {

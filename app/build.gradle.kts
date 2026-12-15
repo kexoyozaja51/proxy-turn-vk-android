@@ -22,8 +22,8 @@ android {
         applicationId = "net.qwdtt.client"
         minSdk = 28
         targetSdk = 35
-        versionCode = 39
-        versionName = "1.4.1"
+        versionCode = 46
+        versionName = "1.5.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -143,8 +143,26 @@ tasks.register<Exec>("buildNativeLibs") {
     )
 }
 
+tasks.register<Exec>("buildServerAsset") {
+    group = "build"
+    description = "Build Linux server binary and copy it into app assets"
+    workingDir = rootDir
+    environment("GOOS", "linux")
+    environment("GOARCH", "amd64")
+    environment("CGO_ENABLED", "0")
+    commandLine(
+        "go",
+        "build",
+        "-trimpath",
+        "-o",
+        rootDir.resolve("app/src/main/assets/server").absolutePath,
+        "./server",
+    )
+}
+
 tasks.named("preBuild").configure {
     dependsOn("buildNativeLibs")
+    dependsOn("buildServerAsset")
 }
 
 dependencies {
@@ -167,4 +185,6 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    testImplementation("junit:junit:4.13.2")
 }
