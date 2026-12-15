@@ -11,13 +11,9 @@ services:
     devices:
       - /dev/net/tun
 
-    volumes:
-      - type: bind
-        source: ./sb-conf.json
+    configs:
+      - source: sing_box
         target: /etc/sing-box/config.json
-        read_only: true
-        bind:
-          create_host_path: false
 
     command: ["run", "-c", "/etc/sing-box/config.json"]
 
@@ -57,3 +53,38 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+configs:
+  sing_box:
+    content: |
+      {
+        "inbounds": [
+          {
+            "type": "tun",
+            "tag": "tun-in",
+            "interface_name": "wdtt-sb-tun",
+            "address": ["172.26.10.1/30"],
+            "mtu": 1400,
+            "auto_route": true,
+            "auto_redirect": false,
+            "include_interface": [
+              "wdtt0",
+              "wdttraw0"
+            ],
+            "stack": "gvisor",
+            "endpoint_independent_nat": true
+          }
+        ],
+        "outbounds": [
+          {
+            "type": "socks",
+            "tag": "proxy",
+            "version": "5",
+            "server": "127.0.0.1",
+            "server_port": 28843
+          }
+        ],
+        "route": {
+          "final": "proxy"
+        }
+      }
