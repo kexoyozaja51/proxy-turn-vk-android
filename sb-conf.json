@@ -1,0 +1,31 @@
+{
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "wdtt-sb-tun",
+      "address": ["172.26.10.1/30"],
+      "mtu": 1400,
+      "auto_route": true,
+      "auto_redirect": false,
+      "include_interface": [
+        "wdtt0",
+        "wdttraw0"
+      ],
+      "stack": "gvisor",
+      "endpoint_independent_nat": true
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "socks",
+      "tag": "proxy",
+      "version": "5",
+      "server": "127.0.0.1",
+      "server_port": 28843
+    }
+  ],
+  "route": {
+    "final": "proxy"
+  }
+}

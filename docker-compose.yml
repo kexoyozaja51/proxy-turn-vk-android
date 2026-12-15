@@ -1,45 +1,59 @@
 services:
-  wdtt-server:
-    image: ghcr.io/kexoyozaja51/qwdtt-server:latest
-    pull_policy: always
-    container_name: wdtt-server
-    restart: unless-stopped
-    network_mode: "service:sing-box"
-    #depends_on:
-    #  sing-box:
-    #    condition: service_healthy
-    devices:
-      - /dev/net/tun
-    cap_add:
-      - NET_ADMIN
-      - NET_RAW
-    volumes:
-      - ./data:/data
-    environment:
-      - MAIN_PASSWORD=${MAIN_PASSWORD}
-      - ADMIN_TG_ID=${ADMIN_TG_ID}
-      - BOT_TOKEN=${BOT_TOKEN}
   sing-box:
-    image: ghcr.io/sagernet/sing-box
+    image: ghcr.io/sagernet/sing-box:latest
     container_name: sing-box
     restart: unless-stopped
     network_mode: host
-    #ports:
-    #  - "56000:56000/udp"
-    #extra_hosts:
-    #  - "host.docker.internal:host-gateway"
-    dns:
-      - 1.1.1.1
-      - 8.8.8.8
+
     cap_add:
       - NET_ADMIN
+
     devices:
       - /dev/net/tun
+
     volumes:
-      - ./sb-conf.json:/etc/sing-box/config.json
+      - type: bind
+        source: ./sb-conf.json
+        target: /etc/sing-box/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+
     command: ["run", "-c", "/etc/sing-box/config.json"]
-    #healthcheck:
-    #  test: ["CMD", "nc", "-z", "127.0.0.1", "1080"]
-    #  interval: 5s
-    #  timeout: 3s
-    #  retries: 5
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  wdtt-server:
+    image: ghcr.io/kexoyozaja51/qwdtt-server:latest
+    container_name: wdtt-server
+    pull_policy: always
+    restart: unless-stopped
+    network_mode: host
+
+    depends_on:
+      - sing-box
+
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+
+    devices:
+      - /dev/net/tun
+
+    volumes:
+      - ./data:/data
+
+    environment:
+      MAIN_PASSWORD: ${MAIN_PASSWORD:?MAIN_PASSWORD is required}
+      ADMIN_TG_ID: ${ADMIN_TG_ID:-}
+      BOT_TOKEN: ${BOT_TOKEN:-}
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

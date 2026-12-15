@@ -3,34 +3,66 @@ FROM golang:1.26-alpine AS builder
 WORKDIR /app
 
 COPY go.mod go.sum ./
-
 RUN go mod download
 
 COPY server/ ./server/
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /wdtt-server ./server
+RUN CGO_ENABLED=0 go build \
+    -trimpath \
+    -ldflags="-s -w" \
+    -o /wdtt-server ./server
 
 FROM alpine:latest
 
-RUN apk --no-cache add ca-certificates iptables wireguard-tools iproute2
+RUN apk add --no-cache \
+    ca-certificates \
+    iptables \
+    nftables \
+    wireguard-tools \
+    iproute2
 
 WORKDIR /app
 
 COPY --from=builder /wdtt-server /usr/local/bin/wdtt-server
 
-VOLUME /data
-
-EXPOSE 56000/udp
-EXPOSE 56001/udp
-EXPOSE 56003/tcp
-EXPOSE 56003/udp
-
-ENV MAIN_PASSWORD=""
 ENV CONFIG_DIR=/data
 ENV LISTEN_ADDR=0.0.0.0:56000
 ENV LISTEN_RAW_ADDR=0.0.0.0:56003
-ENV ADMIN_TG_ID=""
-ENV BOT_TOKEN=""
 
-# Запуск сервера
-CMD exec wdtt-server -config-dir "${CONFIG_DIR}" -password "${MAIN_PASSWORD}" -listen "${LISTEN_ADDR}" -listen-raw "${LISTEN_RAW_ADDR}" -admin "${ADMIN_TG_ID}" -bot-token "${BOT_TOKEN}"
+EXPOSE 56000/udp
+EXPOSE 56003/udp
+
+COPY --chmod=755 <<'START' /usr/local/bin/start-qwdtt
+#!/bin/sh
+set -eu
+
+# Kill Switch
+nft -f - <<'RULES'
+add table inet qwdtt_guard
+delete table inet qwdtt_guard
+
+table inet qwdtt_guard {
+    chain forward {
+        type filter hook forward priority -10; policy accept;
+
+        iifname { "wdtt0", "wdttraw0" } oifname != "wdtt-sb-tun" counter drop
+    }
+
+    chain input {
+        type filter hook input priority -10; policy accept;
+
+        iifname { "wdtt0", "wdttraw0" } counter drop
+    }
+}
+RULES
+
+exec wdtt-server \
+    -config-dir "$CONFIG_DIR" \
+    -listen "$LISTEN_ADDR" \
+    -listen-raw "$LISTEN_RAW_ADDR" \
+    -password "${MAIN_PASSWORD:-}" \
+    -admin "${ADMIN_TG_ID:-}" \
+    -bot-token "${BOT_TOKEN:-}"
+START
+
+CMD ["/usr/local/bin/start-qwdtt"]
